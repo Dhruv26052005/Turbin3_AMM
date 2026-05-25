@@ -1,0 +1,16 @@
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+amm = "8aMvjX47Co33VEuAhAWVLGvCe5X7CVnVXtp6Em9ZfaDr"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[workspace]
+members = ["programs/amm"]
+
+[toolchain]
+anchor_version = "0.31.1"
