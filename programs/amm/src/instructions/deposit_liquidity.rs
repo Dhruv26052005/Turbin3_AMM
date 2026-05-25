@@ -1,10 +1,11 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token::{mint_to, transfer_checked, MintTo, TransferChecked};
 
-use crate::{errors::AmmError, ix_accounts::DepositLiquidity, utils::{initial_liquidity, proportional_liquidity}};
+use crate::{cpmm::calculate_lp_mint, errors::AmmError, ix_accounts::DepositLiquidity};
 
 pub fn handle(ctx: Context<DepositLiquidity>, amount_a: u64, amount_b: u64, min_lp_out: u64) -> Result<()> {
     require!(amount_a > 0 && amount_b > 0, AmmError::ZeroAmount);
+    require!(!ctx.accounts.pool.locked, AmmError::PoolLocked);
 
     require_keys_eq!(ctx.accounts.user_token_a.mint, ctx.accounts.pool.mint_a, AmmError::InvalidMint);
     require_keys_eq!(ctx.accounts.user_token_b.mint, ctx.accounts.pool.mint_b, AmmError::InvalidMint);
@@ -16,17 +17,13 @@ pub fn handle(ctx: Context<DepositLiquidity>, amount_a: u64, amount_b: u64, min_
     require_keys_eq!(ctx.accounts.vault_a.owner, ctx.accounts.pool_authority.key(), AmmError::InvalidAuthority);
     require_keys_eq!(ctx.accounts.vault_b.owner, ctx.accounts.pool_authority.key(), AmmError::InvalidAuthority);
 
-    let minted_lp = if ctx.accounts.pool.lp_supply == 0 {
-        initial_liquidity(amount_a, amount_b)?
-    } else {
-        proportional_liquidity(
-            ctx.accounts.pool.reserve_a,
-            ctx.accounts.pool.reserve_b,
-            ctx.accounts.pool.lp_supply,
-            amount_a,
-            amount_b,
-        )?
-    };
+    let minted_lp = calculate_lp_mint(
+        ctx.accounts.pool.reserve_a,
+        ctx.accounts.pool.reserve_b,
+        ctx.accounts.pool.lp_supply,
+        amount_a,
+        amount_b,
+    )?;
 
     require!(minted_lp >= min_lp_out, AmmError::SlippageExceeded);
     require!(minted_lp > 0, AmmError::InsufficientLiquidity);

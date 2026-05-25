@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token::{burn, transfer_checked, Burn, TransferChecked};
 
-use crate::{errors::AmmError, ix_accounts::WithdrawLiquidity, utils::proportional_withdraw};
+use crate::{cpmm::calculate_withdraw_amount, errors::AmmError, ix_accounts::WithdrawLiquidity};
 
 pub fn handle(ctx: Context<WithdrawLiquidity>, lp_amount: u64, min_amount_a: u64, min_amount_b: u64) -> Result<()> {
     require!(lp_amount > 0, AmmError::ZeroAmount);
@@ -18,8 +18,8 @@ pub fn handle(ctx: Context<WithdrawLiquidity>, lp_amount: u64, min_amount_a: u64
     require_keys_eq!(ctx.accounts.vault_b.owner, ctx.accounts.pool_authority.key(), AmmError::InvalidAuthority);
 
     let total_lp_supply = ctx.accounts.lp_mint.supply;
-    let amount_a = proportional_withdraw(ctx.accounts.pool.reserve_a, total_lp_supply, lp_amount)?;
-    let amount_b = proportional_withdraw(ctx.accounts.pool.reserve_b, total_lp_supply, lp_amount)?;
+    let amount_a = calculate_withdraw_amount(ctx.accounts.pool.reserve_a, total_lp_supply, lp_amount)?;
+    let amount_b = calculate_withdraw_amount(ctx.accounts.pool.reserve_b, total_lp_supply, lp_amount)?;
 
     require!(amount_a >= min_amount_a, AmmError::SlippageExceeded);
     require!(amount_b >= min_amount_b, AmmError::SlippageExceeded);

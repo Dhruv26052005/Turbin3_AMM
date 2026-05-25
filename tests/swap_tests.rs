@@ -1,6 +1,7 @@
 mod utils;
 
 use utils::*;
+use amm::cpmm;
 use solana_signer::Signer;
 
 #[test]
@@ -34,14 +35,24 @@ fn successful_swap() {
 
     assert!(send_ix(&mut ctx.svm, &ctx.user, ix));
 
+    let fee = cpmm::calculate_fee(100_000, 30).unwrap();
+    let amount_out = cpmm::calculate_swap_output(1_000_000, 1_000_000, 100_000, 30).unwrap();
+    let pool = load_pool_state(&ctx.svm, ctx.addresses.pool);
     let user_source_after = load_token_account(&ctx.svm, ctx.user_token_a).amount;
     let user_dest_after = load_token_account(&ctx.svm, ctx.user_token_b).amount;
-    assert_eq!(user_source_before - user_source_after, 100_000);
-    assert!(user_dest_after > user_dest_before);
+    let vault_a = load_token_account(&ctx.svm, ctx.addresses.vault_a);
+    let vault_b = load_token_account(&ctx.svm, ctx.addresses.vault_b);
+    let treasury_a = load_token_account(&ctx.svm, ctx.addresses.treasury_vault_a);
 
-    let pool = load_pool_state(&ctx.svm, ctx.addresses.pool);
-    assert_eq!(pool.reserve_a, 1_100_000);
-    assert!(pool.reserve_b < 1_000_000);
+    assert_eq!(user_source_before - user_source_after, 100_000);
+    assert_eq!(user_dest_after - user_dest_before, amount_out);
+    assert_eq!(vault_a.amount, 1_000_000 + (100_000 - fee));
+    assert_eq!(vault_b.amount, 1_000_000 - amount_out);
+    assert_eq!(treasury_a.amount, fee);
+    assert_eq!(pool.reserve_a, 1_000_000 + (100_000 - fee));
+    assert_eq!(pool.reserve_b, 1_000_000 - amount_out);
+
+    assert_eq!(load_token_account(&ctx.svm, ctx.addresses.treasury_vault_b).amount, 0);
 }
 
 #[test]
@@ -70,5 +81,16 @@ fn slippage_swap_rejected() {
         true,
     );
 
+    let before_pool = load_pool_state(&ctx.svm, ctx.addresses.pool);
+    let before_user_a = load_token_account(&ctx.svm, ctx.user_token_a).amount;
+    let before_user_b = load_token_account(&ctx.svm, ctx.user_token_b).amount;
+    let before_treasury_a = load_token_account(&ctx.svm, ctx.addresses.treasury_vault_a).amount;
     assert!(!send_ix(&mut ctx.svm, &ctx.user, ix));
+    let after_pool = load_pool_state(&ctx.svm, ctx.addresses.pool);
+    assert_eq!(before_pool.reserve_a, after_pool.reserve_a);
+    assert_eq!(before_pool.reserve_b, after_pool.reserve_b);
+    assert_eq!(before_pool.lp_supply, after_pool.lp_supply);
+    assert_eq!(before_user_a, load_token_account(&ctx.svm, ctx.user_token_a).amount);
+    assert_eq!(before_user_b, load_token_account(&ctx.svm, ctx.user_token_b).amount);
+    assert_eq!(before_treasury_a, load_token_account(&ctx.svm, ctx.addresses.treasury_vault_a).amount);
 }

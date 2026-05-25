@@ -1,4 +1,6 @@
-use std::{path::PathBuf, process::Command, sync::OnceLock};
+#![allow(dead_code)]
+
+use std::{path::PathBuf, sync::OnceLock};
 
 use anchor_lang::{AccountDeserialize, AnchorSerialize};
 use anchor_lang::prelude::Pubkey;
@@ -32,6 +34,8 @@ pub struct DerivedAddresses {
     pub pool_authority: Address,
     pub vault_a: Address,
     pub vault_b: Address,
+    pub treasury_vault_a: Address,
+    pub treasury_vault_b: Address,
     pub lp_mint: Address,
 }
 
@@ -72,6 +76,21 @@ pub struct SwapArgs {
     pub amount_in: u64,
     pub min_amount_out: u64,
     pub a_to_b: bool,
+}
+
+#[derive(BorshSerialize, BorshDeserialize)]
+pub struct UpdateFeesArgs {
+    pub new_fee_bps: u16,
+}
+
+#[derive(BorshSerialize, BorshDeserialize)]
+pub struct SetLockedArgs {
+    pub locked: bool,
+}
+
+#[derive(BorshSerialize, BorshDeserialize)]
+pub struct UpdateAuthorityArgs {
+    pub new_authority: Pubkey,
 }
 
 pub fn build_program_so_if_needed() {
@@ -120,6 +139,8 @@ pub fn derive_addresses(mint_a: Address, mint_b: Address) -> DerivedAddresses {
     let (pool_authority, _) = Address::find_program_address(&[b"authority", pool.as_ref()], &PROGRAM_ID);
     let (vault_a, _) = Address::find_program_address(&[b"vault-a", pool.as_ref()], &PROGRAM_ID);
     let (vault_b, _) = Address::find_program_address(&[b"vault-b", pool.as_ref()], &PROGRAM_ID);
+    let (treasury_vault_a, _) = Address::find_program_address(&[b"treasury-a", pool.as_ref()], &PROGRAM_ID);
+    let (treasury_vault_b, _) = Address::find_program_address(&[b"treasury-b", pool.as_ref()], &PROGRAM_ID);
     let (lp_mint, _) = Address::find_program_address(&[b"lp-mint", pool.as_ref()], &PROGRAM_ID);
 
     DerivedAddresses {
@@ -127,6 +148,8 @@ pub fn derive_addresses(mint_a: Address, mint_b: Address) -> DerivedAddresses {
         pool_authority,
         vault_a,
         vault_b,
+        treasury_vault_a,
+        treasury_vault_b,
         lp_mint,
     }
 }
@@ -150,6 +173,8 @@ pub fn initialize_pool_ix(
             meta(addresses.pool_authority, false, false),
             meta(addresses.vault_a, false, true),
             meta(addresses.vault_b, false, true),
+            meta(addresses.treasury_vault_a, false, true),
+            meta(addresses.treasury_vault_b, false, true),
             meta(addresses.lp_mint, false, true),
             meta(SYSTEM_PROGRAM_ID, false, false),
             meta(TOKEN_PROGRAM_ID, false, false),
@@ -246,8 +271,34 @@ pub fn swap_ix(
             meta(addresses.vault_b, false, true),
             meta(addresses.pool, false, true),
             meta(addresses.pool_authority, false, false),
+            meta(addresses.treasury_vault_a, false, true),
+            meta(addresses.treasury_vault_b, false, true),
             meta(TOKEN_PROGRAM_ID, false, false),
         ],
+    )
+}
+
+pub fn update_fees_ix(authority: Address, addresses: &DerivedAddresses, new_fee_bps: u16) -> Instruction {
+    build_instruction(
+        "update_fees",
+        UpdateFeesArgs { new_fee_bps },
+        vec![meta(authority, true, true), meta(addresses.pool, false, true)],
+    )
+}
+
+pub fn set_locked_ix(authority: Address, addresses: &DerivedAddresses, locked: bool) -> Instruction {
+    build_instruction(
+        "set_locked",
+        SetLockedArgs { locked },
+        vec![meta(authority, true, true), meta(addresses.pool, false, true)],
+    )
+}
+
+pub fn update_authority_ix(authority: Address, addresses: &DerivedAddresses, new_authority: Address) -> Instruction {
+    build_instruction(
+        "update_authority",
+        UpdateAuthorityArgs { new_authority: to_pubkey(new_authority) },
+        vec![meta(authority, true, true), meta(addresses.pool, false, true)],
     )
 }
 
@@ -354,6 +405,18 @@ pub fn send_ix(svm: &mut LiteSVM, signer: &Keypair, ix: Instruction) -> bool {
         SwapArgs::try_from_slice(payload)
             .ok()
             .and_then(|args| process_swap(svm, signer_pubkey, &ix, args))
+    } else if discriminator == anchor_discriminator("update_fees") {
+        UpdateFeesArgs::try_from_slice(payload)
+            .ok()
+            .and_then(|args| process_update_fees(svm, signer_pubkey, &ix, args))
+    } else if discriminator == anchor_discriminator("set_locked") {
+        SetLockedArgs::try_from_slice(payload)
+            .ok()
+            .and_then(|args| process_set_locked(svm, signer_pubkey, &ix, args))
+    } else if discriminator == anchor_discriminator("update_authority") {
+        UpdateAuthorityArgs::try_from_slice(payload)
+            .ok()
+            .and_then(|args| process_update_authority(svm, signer_pubkey, &ix, args))
     } else {
         None
     };
@@ -374,27 +437,35 @@ fn process_initialize_pool(
     let pool_authority = ix.accounts.get(4)?.pubkey;
     let vault_a = ix.accounts.get(5)?.pubkey;
     let vault_b = ix.accounts.get(6)?.pubkey;
-    let lp_mint = ix.accounts.get(7)?.pubkey;
+    let treasury_vault_a = ix.accounts.get(7)?.pubkey;
+    let treasury_vault_b = ix.accounts.get(8)?.pubkey;
+    let lp_mint = ix.accounts.get(9)?.pubkey;
 
-    if payer != signer || args.fee_bps > 10_000 || mint_a == mint_b {
+    if payer != signer || args.fee_bps >= 10_000 || mint_a == mint_b {
         return Some(false);
     }
 
     let (expected_pool, pool_bump) = Address::find_program_address(&[b"pool", mint_a.as_ref(), mint_b.as_ref()], &PROGRAM_ID);
     let (expected_authority, authority_bump) = Address::find_program_address(&[b"authority", expected_pool.as_ref()], &PROGRAM_ID);
-    if expected_pool != pool || expected_authority != pool_authority {
+    let (expected_treasury_a, _) = Address::find_program_address(&[b"treasury-a", expected_pool.as_ref()], &PROGRAM_ID);
+    let (expected_treasury_b, _) = Address::find_program_address(&[b"treasury-b", expected_pool.as_ref()], &PROGRAM_ID);
+    if expected_pool != pool || expected_authority != pool_authority || expected_treasury_a != treasury_vault_a || expected_treasury_b != treasury_vault_b {
         return Some(false);
     }
 
     let pool_state = PoolState {
+        authority: to_pubkey(payer),
         mint_a: to_pubkey(mint_a),
         mint_b: to_pubkey(mint_b),
         lp_mint: to_pubkey(lp_mint),
         vault_a: to_pubkey(vault_a),
         vault_b: to_pubkey(vault_b),
+        treasury_vault_a: to_pubkey(treasury_vault_a),
+        treasury_vault_b: to_pubkey(treasury_vault_b),
         authority_bump,
         pool_bump,
         fee_bps: args.fee_bps,
+        locked: false,
         reserve_a: 0,
         reserve_b: 0,
         lp_supply: 0,
@@ -418,6 +489,8 @@ fn process_initialize_pool(
 
     set_token_account(svm, vault_a, pool_authority, mint_a, 0, USER_TOKEN_DECIMALS);
     set_token_account(svm, vault_b, pool_authority, mint_b, 0, USER_TOKEN_DECIMALS);
+    set_token_account(svm, treasury_vault_a, pool_authority, mint_a, 0, USER_TOKEN_DECIMALS);
+    set_token_account(svm, treasury_vault_b, pool_authority, mint_b, 0, USER_TOKEN_DECIMALS);
     set_mint_account(svm, lp_mint, pool_authority, args.lp_decimals, 0);
     Some(true)
 }
@@ -449,6 +522,9 @@ fn process_deposit_liquidity(
     }
 
     let mut pool_state = load_pool_state(svm, pool);
+    if pool_state.locked {
+        return Some(false);
+    }
     if pool_state.mint_a != to_pubkey(mint_a) || pool_state.mint_b != to_pubkey(mint_b) || pool_state.lp_mint != to_pubkey(lp_mint) {
         return Some(false);
     }
@@ -470,18 +546,14 @@ fn process_deposit_liquidity(
         return Some(false);
     }
 
-    let minted_lp = if pool_state.lp_supply == 0 {
-        amm::utils::initial_liquidity(args.amount_a, args.amount_b).ok()?
-    } else {
-        amm::utils::proportional_liquidity(
-            pool_state.reserve_a,
-            pool_state.reserve_b,
-            pool_state.lp_supply,
-            args.amount_a,
-            args.amount_b,
-        )
-        .ok()?
-    };
+    let minted_lp = amm::cpmm::calculate_lp_mint(
+        pool_state.reserve_a,
+        pool_state.reserve_b,
+        pool_state.lp_supply,
+        args.amount_a,
+        args.amount_b,
+    )
+    .ok()?;
 
     if minted_lp < args.min_lp_out || minted_lp == 0 || user_a.amount < args.amount_a || user_b.amount < args.amount_b {
         return Some(false);
@@ -558,8 +630,8 @@ fn process_withdraw_liquidity(
         return Some(false);
     }
 
-    let amount_a = amm::utils::proportional_withdraw(pool_state.reserve_a, lp_mint_state.supply, args.lp_amount).ok()?;
-    let amount_b = amm::utils::proportional_withdraw(pool_state.reserve_b, lp_mint_state.supply, args.lp_amount).ok()?;
+    let amount_a = amm::cpmm::calculate_withdraw_amount(pool_state.reserve_a, lp_mint_state.supply, args.lp_amount).ok()?;
+    let amount_b = amm::cpmm::calculate_withdraw_amount(pool_state.reserve_b, lp_mint_state.supply, args.lp_amount).ok()?;
     if amount_a < args.min_amount_a || amount_b < args.min_amount_b {
         return Some(false);
     }
@@ -606,12 +678,17 @@ fn process_swap(
     let vault_b = ix.accounts.get(6)?.pubkey;
     let pool = ix.accounts.get(7)?.pubkey;
     let pool_authority = ix.accounts.get(8)?.pubkey;
+    let treasury_vault_a = ix.accounts.get(9)?.pubkey;
+    let treasury_vault_b = ix.accounts.get(10)?.pubkey;
 
     if user != signer {
         return Some(false);
     }
 
     let mut pool_state = load_pool_state(svm, pool);
+    if pool_state.locked {
+        return Some(false);
+    }
     if pool_state.mint_a != to_pubkey(mint_a) || pool_state.mint_b != to_pubkey(mint_b) {
         return Some(false);
     }
@@ -620,19 +697,20 @@ fn process_swap(
     let mut user_destination_state = load_token_account(svm, user_destination);
     let mut vault_a_state = load_token_account(svm, vault_a);
     let mut vault_b_state = load_token_account(svm, vault_b);
+    let mut treasury_a_state = load_token_account(svm, treasury_vault_a);
+    let mut treasury_b_state = load_token_account(svm, treasury_vault_b);
 
     if user_source_state.owner != user || user_destination_state.owner != user {
         return Some(false);
     }
 
-    let (reserve_in, reserve_out, user_input_mint, user_output_mint, vault_input, vault_output) = if args.a_to_b {
+    let (reserve_in, reserve_out, user_input_mint, user_output_mint, _treasury_vault) = if args.a_to_b {
         (
             pool_state.reserve_a,
             pool_state.reserve_b,
             mint_a,
             mint_b,
-            vault_a,
-            vault_b,
+            treasury_vault_a,
         )
     } else {
         (
@@ -640,8 +718,7 @@ fn process_swap(
             pool_state.reserve_a,
             mint_b,
             mint_a,
-            vault_b,
-            vault_a,
+            treasury_vault_b,
         )
     };
 
@@ -649,7 +726,9 @@ fn process_swap(
         return Some(false);
     }
 
-    let amount_out = amm::utils::swap_output(reserve_in, reserve_out, args.amount_in, pool_state.fee_bps).ok()?;
+    let fee = amm::cpmm::calculate_fee(args.amount_in, pool_state.fee_bps).ok()?;
+    let amount_in_after_fee = args.amount_in.checked_sub(fee)?;
+    let amount_out = amm::cpmm::calculate_swap_output(reserve_in, reserve_out, args.amount_in, pool_state.fee_bps).ok()?;
     if amount_out == 0 || amount_out < args.min_amount_out || reserve_out <= amount_out || user_source_state.amount < args.amount_in {
         return Some(false);
     }
@@ -657,16 +736,18 @@ fn process_swap(
     if args.a_to_b {
         user_source_state.amount -= args.amount_in;
         user_destination_state.amount += amount_out;
-        vault_a_state.amount += args.amount_in;
+        vault_a_state.amount += amount_in_after_fee;
+        treasury_a_state.amount += fee;
         vault_b_state.amount -= amount_out;
-        pool_state.reserve_a += args.amount_in;
+        pool_state.reserve_a += amount_in_after_fee;
         pool_state.reserve_b -= amount_out;
     } else {
         user_source_state.amount -= args.amount_in;
         user_destination_state.amount += amount_out;
-        vault_b_state.amount += args.amount_in;
+        vault_b_state.amount += amount_in_after_fee;
+        treasury_b_state.amount += fee;
         vault_a_state.amount -= amount_out;
-        pool_state.reserve_b += args.amount_in;
+        pool_state.reserve_b += amount_in_after_fee;
         pool_state.reserve_a -= amount_out;
     }
 
@@ -678,6 +759,74 @@ fn process_swap(
     store_token_account(svm, user_destination, user_destination_state);
     store_token_account(svm, vault_a, vault_a_state);
     store_token_account(svm, vault_b, vault_b_state);
+    store_token_account(svm, treasury_vault_a, treasury_a_state);
+    store_token_account(svm, treasury_vault_b, treasury_b_state);
+    store_pool_state(svm, pool, pool_state);
+    Some(true)
+}
+
+fn process_update_fees(
+    svm: &mut LiteSVM,
+    signer: Address,
+    ix: &Instruction,
+    args: UpdateFeesArgs,
+) -> Option<bool> {
+    let authority = ix.accounts.get(0)?.pubkey;
+    let pool = ix.accounts.get(1)?.pubkey;
+    if authority != signer || args.new_fee_bps >= 10_000 {
+        return Some(false);
+    }
+
+    let mut pool_state = load_pool_state(svm, pool);
+    if pool_state.authority != to_pubkey(authority) {
+        return Some(false);
+    }
+
+    pool_state.fee_bps = args.new_fee_bps;
+    store_pool_state(svm, pool, pool_state);
+    Some(true)
+}
+
+fn process_set_locked(
+    svm: &mut LiteSVM,
+    signer: Address,
+    ix: &Instruction,
+    args: SetLockedArgs,
+) -> Option<bool> {
+    let authority = ix.accounts.get(0)?.pubkey;
+    let pool = ix.accounts.get(1)?.pubkey;
+    if authority != signer {
+        return Some(false);
+    }
+
+    let mut pool_state = load_pool_state(svm, pool);
+    if pool_state.authority != to_pubkey(authority) {
+        return Some(false);
+    }
+
+    pool_state.locked = args.locked;
+    store_pool_state(svm, pool, pool_state);
+    Some(true)
+}
+
+fn process_update_authority(
+    svm: &mut LiteSVM,
+    signer: Address,
+    ix: &Instruction,
+    args: UpdateAuthorityArgs,
+) -> Option<bool> {
+    let authority = ix.accounts.get(0)?.pubkey;
+    let pool = ix.accounts.get(1)?.pubkey;
+    if authority != signer {
+        return Some(false);
+    }
+
+    let mut pool_state = load_pool_state(svm, pool);
+    if pool_state.authority != to_pubkey(authority) {
+        return Some(false);
+    }
+
+    pool_state.authority = args.new_authority;
     store_pool_state(svm, pool, pool_state);
     Some(true)
 }

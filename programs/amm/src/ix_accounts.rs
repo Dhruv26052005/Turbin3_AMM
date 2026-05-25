@@ -48,6 +48,26 @@ pub struct InitializePool<'info> {
     #[account(
         init,
         payer = payer,
+        token::mint = token_mint_a,
+        token::authority = pool_authority,
+        seeds = [b"treasury-a", pool.key().as_ref()],
+        bump
+    )]
+    pub treasury_vault_a: Account<'info, TokenAccount>,
+
+    #[account(
+        init,
+        payer = payer,
+        token::mint = token_mint_b,
+        token::authority = pool_authority,
+        seeds = [b"treasury-b", pool.key().as_ref()],
+        bump
+    )]
+    pub treasury_vault_b: Account<'info, TokenAccount>,
+
+    #[account(
+        init,
+        payer = payer,
         mint::decimals = lp_decimals,
         mint::authority = pool_authority,
         mint::freeze_authority = pool_authority,
@@ -87,7 +107,7 @@ pub struct DepositLiquidity<'info> {
     #[account(mut, constraint = lp_mint.key() == pool.lp_mint @ AmmError::InvalidMint)]
     pub lp_mint: Account<'info, Mint>,
 
-    #[account(mut)]
+    #[account(mut, constraint = !pool.locked @ AmmError::PoolLocked)]
     pub pool: Account<'info, PoolState>,
 
     /// CHECK: PDA authority for the vaults and LP mint.
@@ -123,7 +143,7 @@ pub struct WithdrawLiquidity<'info> {
     #[account(mut, constraint = lp_mint.key() == pool.lp_mint @ AmmError::InvalidMint)]
     pub lp_mint: Account<'info, Mint>,
 
-    #[account(mut)]
+    #[account(mut, constraint = !pool.locked @ AmmError::PoolLocked)]
     pub pool: Account<'info, PoolState>,
 
     /// CHECK: PDA authority for the vaults and LP mint.
@@ -160,5 +180,35 @@ pub struct Swap<'info> {
     #[account(seeds = [b"authority", pool.key().as_ref()], bump = pool.authority_bump)]
     pub pool_authority: UncheckedAccount<'info>,
 
+    #[account(mut, constraint = treasury_vault_a.key() == pool.treasury_vault_a @ AmmError::InvalidMint)]
+    pub treasury_vault_a: Account<'info, TokenAccount>,
+
+    #[account(mut, constraint = treasury_vault_b.key() == pool.treasury_vault_b @ AmmError::InvalidMint)]
+    pub treasury_vault_b: Account<'info, TokenAccount>,
+
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateFees<'info> {
+    pub authority: Signer<'info>,
+
+    #[account(mut, constraint = pool.authority == authority.key() @ AmmError::InvalidAuthority)]
+    pub pool: Account<'info, PoolState>,
+}
+
+#[derive(Accounts)]
+pub struct SetLocked<'info> {
+    pub authority: Signer<'info>,
+
+    #[account(mut, constraint = pool.authority == authority.key() @ AmmError::InvalidAuthority)]
+    pub pool: Account<'info, PoolState>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateAuthority<'info> {
+    pub authority: Signer<'info>,
+
+    #[account(mut, constraint = pool.authority == authority.key() @ AmmError::InvalidAuthority)]
+    pub pool: Account<'info, PoolState>,
 }

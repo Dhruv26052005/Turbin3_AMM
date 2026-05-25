@@ -1,6 +1,7 @@
 use anchor_lang::prelude::*;
 
-use crate::{errors::AmmError, state::FEE_DENOMINATOR};
+use crate::errors::AmmError;
+use crate::cpmm;
 
 pub fn checked_sqrt(value: u128) -> Result<u64> {
     if value == 0 {
@@ -31,7 +32,7 @@ pub fn checked_sqrt(value: u128) -> Result<u64> {
 }
 
 pub fn initial_liquidity(amount_a: u64, amount_b: u64) -> Result<u64> {
-    checked_sqrt((amount_a as u128) * (amount_b as u128))
+    cpmm::calculate_lp_mint(0, 0, 0, amount_a, amount_b)
 }
 
 pub fn proportional_liquidity(
@@ -41,20 +42,7 @@ pub fn proportional_liquidity(
     amount_a: u64,
     amount_b: u64,
 ) -> Result<u64> {
-    require!(reserve_a > 0 && reserve_b > 0, AmmError::InsufficientLiquidity);
-    require!(total_lp_supply > 0, AmmError::InsufficientLiquidity);
-
-    let lp_from_a = (amount_a as u128)
-        .checked_mul(total_lp_supply as u128)
-        .ok_or(error!(AmmError::CalculationOverflow))?
-        / reserve_a as u128;
-    let lp_from_b = (amount_b as u128)
-        .checked_mul(total_lp_supply as u128)
-        .ok_or(error!(AmmError::CalculationOverflow))?
-        / reserve_b as u128;
-
-    let minted_lp = lp_from_a.min(lp_from_b);
-    u64::try_from(minted_lp).map_err(|_| error!(AmmError::CalculationOverflow))
+    cpmm::calculate_lp_mint(reserve_a, reserve_b, total_lp_supply, amount_a, amount_b)
 }
 
 pub fn proportional_withdraw(
@@ -62,32 +50,9 @@ pub fn proportional_withdraw(
     total_lp_supply: u64,
     lp_amount: u64,
 ) -> Result<u64> {
-    require!(total_lp_supply > 0, AmmError::InsufficientLiquidity);
-
-    let out = (reserve as u128)
-        .checked_mul(lp_amount as u128)
-        .ok_or(error!(AmmError::CalculationOverflow))?
-        / total_lp_supply as u128;
-
-    u64::try_from(out).map_err(|_| error!(AmmError::CalculationOverflow))
+    cpmm::calculate_withdraw_amount(reserve, total_lp_supply, lp_amount)
 }
 
 pub fn swap_output(reserve_in: u64, reserve_out: u64, amount_in: u64, fee_bps: u16) -> Result<u64> {
-    require!(fee_bps < FEE_DENOMINATOR as u16, AmmError::InvalidFeeBps);
-
-    let fee_denominator = FEE_DENOMINATOR as u128;
-    let amount_in_after_fee = (amount_in as u128)
-        .checked_mul(fee_denominator - fee_bps as u128)
-        .ok_or(error!(AmmError::CalculationOverflow))?;
-    let denominator = (reserve_in as u128)
-        .checked_mul(fee_denominator)
-        .ok_or(error!(AmmError::CalculationOverflow))?
-        .checked_add(amount_in_after_fee)
-        .ok_or(error!(AmmError::CalculationOverflow))?;
-    let output = (reserve_out as u128)
-        .checked_mul(amount_in_after_fee)
-        .ok_or(error!(AmmError::CalculationOverflow))?
-        / denominator;
-
-    u64::try_from(output).map_err(|_| error!(AmmError::CalculationOverflow))
+    cpmm::calculate_swap_output(reserve_in, reserve_out, amount_in, fee_bps)
 }

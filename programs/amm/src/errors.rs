@@ -6,6 +6,8 @@ pub enum AmmError {
     ZeroAmount,
     #[msg("fee basis points must be below 10_000")]
     InvalidFeeBps,
+    #[msg("pool is locked")]
+    PoolLocked,
     #[msg("token mint does not match the pool")]
     InvalidMint,
     #[msg("token account owner does not match the required authority")]

@@ -5,4 +5,6 @@ target/
 
 # Anchor / Solana local artifacts
 .anchor/
+.cargo/
+node_modules/
 *.log
