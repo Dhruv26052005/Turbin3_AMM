@@ -104,6 +104,8 @@ How to reproduce:
 
 ```bash
 cargo test -- --nocapture --test-threads=1
+or
+cargo test 
 ```
 
 See the `tests/` directory for individual test implementations and precise assertions on token balances, LP accounting, reserves, and treasury accrual.
@@ -115,16 +117,7 @@ See the `tests/` directory for individual test implementations and precise asser
 - Pool `locked` flag to disable user flows during maintenance/emergencies.
 - Anchor validations and test-driven checks for arithmetic and state transitions.
 
-## Future Improvements
-
-- CLI helpers and IDL publishing for frontend integration.
-- Extended fee strategies and dynamic adjustments.
-- Fuzzing/verification for CPMM invariants.
-
 ## Author
 
 Dhruv Patel — https://github.com/Dhruv26052005
 
----
-
-Updated: concise README covering features, architecture, setup, testing, and security.
