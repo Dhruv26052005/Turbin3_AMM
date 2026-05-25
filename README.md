@@ -115,10 +115,6 @@ See the `tests/` directory for individual test implementations and precise asser
 - Pool `locked` flag to disable user flows during maintenance/emergencies.
 - Anchor validations and test-driven checks for arithmetic and state transitions.
 
-## Screenshots
-
-This is a program/test harness project (no GUI). Inspect behavior by running tests with `--nocapture`.
-
 ## Future Improvements
 
 - CLI helpers and IDL publishing for frontend integration.
